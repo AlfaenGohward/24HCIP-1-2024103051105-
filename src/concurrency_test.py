@@ -28,7 +28,7 @@ import requests
 # 把当前目录加入 sys.path，便于 import 同目录的 config
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from config import Config  # noqa: E402
+from config import Config  # noqa: E402 —— sys.path 已在上方调整，忽略导入位置警告
 
 # 可选：用 pymysql 直连 MySQL 做断言验证（测试脚本不受 A1 视图层约束限制）
 # 若环境未装 pymysql 则降级为不做 DB 断言，仅靠 HTTP 响应判定
@@ -45,15 +45,15 @@ def _mysql_conn():
     :return: pymysql 连接对象或 None
     """
     if pymysql is None:
-        return None
+        return None  # 未安装 pymysql，跳过 DB 断言
     try:
         return pymysql.connect(
             host=Config.MYSQL_HOST, port=Config.MYSQL_PORT,
             user=Config.MYSQL_USER, password=Config.MYSQL_PASSWORD,
             database=Config.MYSQL_DB, charset=Config.MYSQL_CHARSET,
-            cursorclass=pymysql.cursors.DictCursor,
+            cursorclass=pymysql.cursors.DictCursor,  # 查询结果以 dict 返回，便于按列名取值
         )
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 —— 连接失败返回 None，测试降级不做 DB 断言
         return None
 
 
@@ -63,14 +63,14 @@ def _login(base_url, nickname):
     成功判定：POST /login 返回 302 且 Location 以 /chat 结尾（登录成功种 Cookie 后跳转）。
     requests.Session 会自动携带 Set-Cookie 下发的令牌，后续请求保持登录态。
     """
-    s = requests.Session()
+    s = requests.Session()  # 创建会话，自动携带 Set-Cookie 下发的令牌
     try:
         r = s.post(f'{base_url}/login', data={'nickname': nickname},
                    allow_redirects=False, timeout=5)  # 不跟随重定向，自行判断 302
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 —— 网络异常打印后返回 None
         print(f'  [login] 网络异常: {exc}')
         return None
-    loc = r.headers.get('Location', '')
+    loc = r.headers.get('Location', '')  # 取重定向目标，登录成功应为 /chat
     if r.status_code == 302 and loc.endswith('/chat'):
         return s  # 登录成功，返回带 cookie 的 session
     return None
@@ -84,13 +84,13 @@ def _login_once(base_url, nickname):
 
     供 ThreadPoolExecutor 并发调用，验证 SADD 原子占位在高并发下仅放行 1 个。
     """
-    s = requests.Session()
+    s = requests.Session()  # 每个线程独立会话，避免 cookie 串号
     try:
         r = s.post(f'{base_url}/login', data={'nickname': nickname},
                    allow_redirects=False, timeout=5)
-        ok = r.status_code == 302 and r.headers.get('Location', '').endswith('/chat')
+        ok = r.status_code == 302 and r.headers.get('Location', '').endswith('/chat')  # 302 跳 /chat 即成功
         return ok, s
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 —— 异常视为登录失败
         return False, None
 
 
@@ -113,8 +113,8 @@ def test_n1(base_url):
 
     # ---- 子项 1：10 轮，每轮 10 线程并发登录同一昵称，仅 1 次成功 ----
     rounds = 10
-    uniqueness_ok = True
-    tested_nicknames = []
+    uniqueness_ok = True  # 原子占位是否全部通过的总标记
+    tested_nicknames = []  # 记录测试昵称，供后续查 account 表断言唯一性
     for rd in range(rounds):
         # 每轮用唯一昵称（带时间戳+轮次），避免跨轮干扰
         nickname = f'n1_concurrent_{int(time.time() * 1000)}_{rd}'
@@ -133,14 +133,14 @@ def test_n1(base_url):
             _logout(s, base_url)
 
     # 账号表断言：每个测试昵称仅 1 行（验证 ON DUPLICATE KEY UPDATE 不产生重复行）
-    db_ok = True
-    conn = _mysql_conn()
+    db_ok = True  # 账号表唯一性断言是否通过
+    conn = _mysql_conn()  # 建立测试用直连（与应用连接池独立，避免干扰）
     if conn:
         try:
             with conn.cursor() as cur:
                 for nick in tested_nicknames:
                     cur.execute("SELECT COUNT(*) AS c FROM account WHERE nickname=%s", (nick,))
-                    cnt = cur.fetchone()['c']
+                    cnt = cur.fetchone()['c']  # 该昵称在 account 表的实际行数
                     if cnt != 1:
                         db_ok = False
                     print(f'  account[{nick}] = {cnt} 行（期望 1）')
@@ -150,7 +150,7 @@ def test_n1(base_url):
         print('  （未连接 MySQL，跳过账号表断言，可手动核对）')
 
     # ---- 子项 2：10 轮，同昵称重复发相同内容，第二次必被拒并提示剩余秒数 ----
-    limit_ok = True
+    limit_ok = True  # 限流判定是否全部通过的总标记
     for rd in range(rounds):
         nick = f'n1_limit_{int(time.time() * 1000)}_{rd}'
         s = _login(base_url, nick)
@@ -162,6 +162,7 @@ def test_n1(base_url):
         # 连续发两次相同内容：第一次应成功，第二次应被限流拒绝并返回 remaining
         r1 = s.post(f'{base_url}/send', json={'content': content}, timeout=5).json()
         r2 = s.post(f'{base_url}/send', json={'content': content}, timeout=5).json()
+        # 判定：第一次成功 + 第二次被拒 + 第二次返回剩余秒数（int）
         ok = (r1.get('ok') is True) and (r2.get('ok') is False) and isinstance(r2.get('remaining'), int)
         if rd == 0:  # 只打印第 1 轮样例，避免日志过多
             print(f'  样例：第一次 ok={r1.get("ok")}；第二次 ok={r2.get("ok")} '
@@ -222,7 +223,7 @@ def test_n2(base_url):
         return False
 
     # 第一阶段：发送 200 条，测 P95
-    lat1 = []
+    lat1 = []  # 阶段1耗时样本（毫秒）
     for i in range(200):
         dt, ok = _send_timed(s, base_url, f'n2-msg-A-{i}-{time.time()}')
         if ok:
@@ -235,7 +236,7 @@ def test_n2(base_url):
         _send_timed(s, base_url, f'n2-msg-fill-{i}-{time.time()}')
 
     # 第二阶段：再发 200 条，测 P95（验证不随历史量退化）
-    lat2 = []
+    lat2 = []  # 阶段2耗时样本（毫秒）
     for i in range(200):
         dt, ok = _send_timed(s, base_url, f'n2-msg-B-{i}-{time.time()}')
         if ok:
@@ -275,7 +276,7 @@ def test_n3(base_url):
         print('  未连接 MySQL，无法断言落地时延，跳过')
         return False
 
-    delays = []
+    delays = []  # 落地时延样本（毫秒）
     samples = 10  # 测 10 个样本
     for i in range(samples):
         content = f'n3-land-{i}-{time.time()}'
@@ -284,7 +285,7 @@ def test_n3(base_url):
         if not r.get('ok'):
             continue  # 发送失败（如限流）跳过该样本
         idem = r.get('idem_key')  # 用幂等键精确匹配 MySQL 中的同一条消息
-        landed = None
+        landed = None  # 落地时间标记，None 表示尚未落库
         # 轮询 MySQL，最多等 5 秒（每 0.1 秒查一次，共 50 次）
         for _ in range(50):
             try:
@@ -321,10 +322,10 @@ def test_n3(base_url):
 def main():
     """解析命令行参数，按需运行 N1/N2/N3，输出汇总结果。"""
     parser = argparse.ArgumentParser(description='聊天室并发与性能测试')
-    parser.add_argument('--base-url', default='http://127.0.0.1:5000')
-    parser.add_argument('--n1', action='store_true')
-    parser.add_argument('--n2', action='store_true')
-    parser.add_argument('--n3', action='store_true')
+    parser.add_argument('--base-url', default='http://127.0.0.1:5000')  # 被测服务地址
+    parser.add_argument('--n1', action='store_true')  # 仅跑 N1 并发正确性
+    parser.add_argument('--n2', action='store_true')  # 仅跑 N2 发送 P95
+    parser.add_argument('--n3', action='store_true')  # 仅跑 N3 落地时延
     args = parser.parse_args()
     # 未指定任何单项时默认跑全部
     run_all = not (args.n1 or args.n2 or args.n3)

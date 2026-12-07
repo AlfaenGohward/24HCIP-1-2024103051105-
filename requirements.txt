@@ -1,8 +1,8 @@
 # 项目一：用 Redis 开发一个聊天室网站
 # 统一技术基线：Python 3.8+ / Flask 2.x / pymysql / redis-py
 
-Flask>=2.0,<3.0
-pymysql>=1.0
-redis>=4.0,<5.0
-python-dotenv>=0.19
-requests>=2.25
+Flask>=2.0,<3.0        # Web 框架：提供路由、模板渲染、请求上下文
+pymysql>=1.0           # MySQL 驱动：连接池管理与游标 SQL 操作
+redis>=4.0,<5.0        # Redis 客户端：连接池复用与原子命令调用
+python-dotenv>=0.19    # 加载 .env 环境变量到进程环境
+requests>=2.25         # HTTP 客户端：供 concurrency_test.py 发测试请求

@@ -31,10 +31,10 @@ def _fmt_dt(value):
     :return: 格式化后的时间字符串，None 返回空串
     """
     if value is None:
-        return ''
+        return ''  # 空值返回空串
     if hasattr(value, 'strftime'):
-        return value.strftime('%Y-%m-%d %H:%M:%S')
-    return str(value)
+        return value.strftime('%Y-%m-%d %H:%M:%S')  # datetime 对象统一格式化
+    return str(value)  # 已是字符串则原样返回
 
 
 def send(nickname, content):

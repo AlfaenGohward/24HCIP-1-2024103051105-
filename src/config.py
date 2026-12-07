@@ -27,9 +27,9 @@ def _int(key, default):
     :return: 解析成功的整数，或 default
     """
     try:
-        return int(os.getenv(key, default))
+        return int(os.getenv(key, default))  # 读取环境变量并尝试转为整数
     except (TypeError, ValueError):
-        return default
+        return default  # 未设置或无法解析时回退默认值，避免启动崩溃
 
 
 def _bool(key, default=False):
@@ -42,10 +42,10 @@ def _bool(key, default=False):
     :param default: 变量未设置时的默认值
     :return: 布尔值
     """
-    val = os.getenv(key)
+    val = os.getenv(key)  # 读取原始字符串值
     if val is None:
-        return default
-    return val.strip().lower() in ('1', 'true', 'yes', 'on')
+        return default  # 未设置则返回默认值
+    return val.strip().lower() in ('1', 'true', 'yes', 'on')  # 匹配真值集合，其余视为 False
 
 
 class Config:

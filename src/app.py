@@ -24,7 +24,7 @@ from flask import (Flask, g, jsonify, redirect, render_template, request,
 from services import auth_service, message_service, presence_service
 from services.auth_service import COOKIE_NAME
 
-app = Flask(__name__, template_folder='templates')
+app = Flask(__name__, template_folder='templates')  # 创建 Flask 应用实例，指定模板目录为 src/templates
 # Flask session 签名密钥（本项目未用 session，主要供框架内部使用；取自 Config 统一配置源）
 app.config['SECRET_KEY'] = __import__('config').Config.SECRET_KEY
 
@@ -69,10 +69,10 @@ def _auth_middleware():
     g 是 Flask 的请求上下文对象，生命周期仅限本次请求，用于在中间件与路由间传递昵称。
     """
     g.nickname = None  # 先置空，未登录时路由可据此判断
-    token = request.cookies.get(COOKIE_NAME)
+    token = request.cookies.get(COOKIE_NAME)  # 从请求 Cookie 取会话令牌
     nickname = auth_service.verify(token) if token else None  # verify 内部做滑动续期
     if nickname:
-        g.nickname = nickname
+        g.nickname = nickname  # 令牌有效：把昵称挂到请求上下文，供路由使用
         presence_service.touch(nickname)  # 刷新活跃时间，避免被 10 分钟超时清理
         return None  # 放行到实际路由
     # 未登录：访问需认证路由则拦截
@@ -112,8 +112,8 @@ def do_login():
     流程：取表单昵称 -> 调 auth_service.login（原子占位+签发令牌+落库）
     -> 成功则种 Cookie 跳聊天室；失败则带错误信息跳回登录页。
     """
-    nickname = request.form.get('nickname', '')
-    result = auth_service.login(nickname, _current_ip())
+    nickname = request.form.get('nickname', '')  # 取表单提交的昵称，缺失兜底为空串
+    result = auth_service.login(nickname, _current_ip())  # 原子占位+签发令牌+账号落库（MySQL 失败则降级）
     if not result['ok']:
         # 登录失败（昵称超长 / 已在线 / Redis 故障）：带错误信息回登录页
         return redirect(url_for('login', error=result['error']))
@@ -143,8 +143,8 @@ def chat():
 @app.route('/logout', methods=['POST'])
 def do_logout():
     """登出：清理服务端会话（令牌+在线状态+审计）+ 删除客户端 Cookie，跳登录页。"""
-    auth_service.logout(request.cookies.get(COOKIE_NAME), g.nickname, _current_ip())
-    resp = redirect(url_for('login'))
+    auth_service.logout(request.cookies.get(COOKIE_NAME), g.nickname, _current_ip())  # 清服务端令牌+在线状态+写审计
+    resp = redirect(url_for('login'))  # 构造跳转登录页的响应对象
     resp.delete_cookie(COOKIE_NAME)  # 清除客户端令牌 Cookie
     return resp
 
@@ -155,7 +155,7 @@ def do_logout():
 @app.route('/messages/hot')
 def api_hot():
     """GET /messages/hot：轮询最近热消息（前端每 3 秒拉取，F3 实时刷新）。"""
-    return jsonify({'ok': True, 'messages': message_service.get_hot()})
+    return jsonify({'ok': True, 'messages': message_service.get_hot()})  # 返回最近 20 条热消息（空则自动回源）
 
 
 @app.route('/messages/history')
@@ -169,14 +169,14 @@ def api_history():
 @app.route('/online')
 def api_online():
     """GET /online：轮询在线用户列表（前端每 5 秒拉取，F5）。"""
-    online = presence_service.get_online()
-    return jsonify({'ok': True, 'online': online, 'count': len(online)})
+    online = presence_service.get_online()  # 取在线昵称列表（已排序，保证显示顺序稳定）
+    return jsonify({'ok': True, 'online': online, 'count': len(online)})  # 返回列表与在线人数
 
 
 @app.route('/heartbeat')
 def api_heartbeat():
     """GET /heartbeat：心跳（前端每 30 秒调用，维持在线状态不被超时清理，F5）。"""
-    presence_service.heartbeat(g.nickname)
+    presence_service.heartbeat(g.nickname)  # SADD 在线集合+HSET 活跃时间（MULTI 原子），防止被超时清理
     return jsonify({'ok': True})
 
 

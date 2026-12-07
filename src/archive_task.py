@@ -138,8 +138,8 @@ def stop_archiver():
 
 if __name__ == '__main__':
     # 手动运行：前台执行一次归档并打印结果，便于调试 / 对账
-    sys_path = __import__('os').path.dirname(__import__('os').path.abspath(__file__))
+    sys_path = __import__('os').path.dirname(__import__('os').path.abspath(__file__))  # 取本文件所在目录
     import sys
-    sys.path.insert(0, sys_path)
+    sys.path.insert(0, sys_path)  # 加入模块搜索路径，使直接运行脚本时能 import 同目录模块
     n = archive_once()
     print(f'[archive] 本轮写入 MySQL {n} 条')

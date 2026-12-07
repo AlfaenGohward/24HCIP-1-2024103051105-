@@ -92,20 +92,20 @@ def reconcile(r, nicknames, rows):
     :return: 对账报告 dict
     """
     # 1) 昵称集合对账：Redis 重建结果 vs MySQL 账号全量
-    redis_nicks = r.smembers(Config.KEY_NICK_OCCUPIED)
-    mysql_nicks = set(nicknames)
+    redis_nicks = r.smembers(Config.KEY_NICK_OCCUPIED)  # 重建后的 Redis 昵称集合
+    mysql_nicks = set(nicknames)  # MySQL 账号全量（转 set 便于集合运算）
     nick_diff = redis_nicks.symmetric_difference(mysql_nicks)  # 对称差：任一方多出都算异常
 
     # 2) 热窗口幂等键对账：Redis 热窗口 vs MySQL 最近 200 条
-    hot_items = r.lrange(Config.KEY_MSG_HOT, 0, -1)
-    redis_keys = set()
+    hot_items = r.lrange(Config.KEY_MSG_HOT, 0, -1)  # 取热窗口全部消息（最新在左）
+    redis_keys = set()  # 收集 Redis 热窗口中的幂等键
     for it in hot_items:
         try:
             redis_keys.add(json.loads(it)['idem_key'])
         except Exception:  # noqa: BLE001 —— 解析失败的项不计入对账
             pass
-    mysql_keys = {row['idem_key'] for row in rows}
-    msg_diff = redis_keys.symmetric_difference(mysql_keys)
+    mysql_keys = {row['idem_key'] for row in rows}  # MySQL 最近 200 条的幂等键集合
+    msg_diff = redis_keys.symmetric_difference(mysql_keys)  # 对称差：任一方多出都算异常
 
     hot_len = r.llen(Config.KEY_MSG_HOT)  # 热窗口实际长度
     mysql_total = history_service.count_messages()  # MySQL 历史消息总数
