@@ -148,6 +148,8 @@ def get_cursor(commit=False):
         yield cur  # 把游标交给 with 块内的业务代码
         if commit:
             conn.commit()  # with 块未抛异常：提交事务，把本次写操作持久化到 MySQL
+        else:
+            conn.rollback()  # 只读操作结束事务：避免连接归还池后残留旧快照，复用时读到过期数据
     except Exception:
         # 发生异常：回滚事务，保证数据一致性
         try:
