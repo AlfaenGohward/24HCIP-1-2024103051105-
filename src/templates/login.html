@@ -1,10 +1,17 @@
 <!DOCTYPE html>
+<!--
+  登录页模板（视图层）。
+  对应需求：F1（昵称 1~32 位）、F2（30 分钟无操作重登）。
+  后端 app.py 的 do_login 处理表单提交，成功后种 Cookie 跳 /chat，失败带 error 回显。
+-->
 <html lang="zh-CN">
 <head>
     <meta charset="UTF-8">
     <title>登录 · 聊天室</title>
     <style>
+        /* 全局盒模型：统一 border-box，避免 padding 撑破布局 */
         * { box-sizing: border-box; }
+        /* 页面居中卡片布局 */
         body { font-family: "Microsoft YaHei", sans-serif; background: #f0f2f5;
                display: flex; justify-content: center; align-items: center; height: 100vh; margin: 0; }
         .card { background: #fff; padding: 32px 40px; border-radius: 10px;
@@ -16,6 +23,7 @@
         button { width: 100%; padding: 10px; background: #1677ff; color: #fff;
                  border: none; border-radius: 6px; font-size: 15px; cursor: pointer; }
         button:hover { background: #4096ff; }
+        /* 错误提示：登录失败时由后端通过 ?error= 回显 */
         .error { color: #d4380d; font-size: 13px; margin-bottom: 12px; text-align: center; }
         .tip { color: #888; font-size: 12px; margin-top: 12px; text-align: center; }
     </style>
@@ -23,9 +31,12 @@
 <body>
     <div class="card">
         <h1>Redis 聊天室 · 登录</h1>
+        <!-- 登录失败回显：error 来自 do_login 重定向携带的查询参数 -->
         {% if error %}<div class="error">{{ error }}</div>{% endif %}
+        <!-- 表单提交到 do_login 路由（POST /login），后端校验并种 Cookie -->
         <form method="post" action="{{ url_for('do_login') }}">
             <label for="nickname">昵称（1~32 位字符）</label>
+            <!-- maxlength=32 前端限制输入长度，后端 auth_service.login 再校验一次（双重校验） -->
             <input type="text" id="nickname" name="nickname" maxlength="32"
                    placeholder="请输入昵称" autofocus required>
             <button type="submit">进入聊天室</button>

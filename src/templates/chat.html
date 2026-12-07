@@ -1,13 +1,24 @@
 <!DOCTYPE html>
+<!--
+  聊天室主页面模板（视图层）。
+  对应需求：F3（首屏最近消息）、F4（刷屏限制，前端提示）、F5（在线列表）、
+            F6（历史翻查）、5.4 降级（MySQL 不可用横幅）。
+  后端 app.py 的 chat 路由渲染此模板，传入 nickname / messages / online / mysql_ok。
+  前端通过 fetch 轮询 /messages/hot（3s）、/online（5s）、/heartbeat（30s），
+  并调用 /send 发消息、/messages/history 翻历史。
+-->
 <html lang="zh-CN">
 <head>
     <meta charset="UTF-8">
     <title>聊天室 · {{ nickname }}</title>
     <style>
+        /* 全局盒模型 */
         * { box-sizing: border-box; }
         body { font-family: "Microsoft YaHei", sans-serif; margin: 0; background: #f0f2f5; }
+        /* 降级横幅：MySQL 不可用时由后端控制 display:block 显示 */
         .banner { background: #fff7e6; color: #d46b08; padding: 8px 16px; font-size: 13px;
                   text-align: center; border-bottom: 1px solid #ffd591; display: none; }
+        /* 左右布局：主区（消息+输入）+ 侧栏（在线列表） */
         .wrap { display: flex; height: calc(100vh - 0px); }
         .main { flex: 1; display: flex; flex-direction: column; padding: 16px; }
         .side { width: 240px; background: #fff; border-left: 1px solid #e8e8e8;
@@ -15,16 +26,19 @@
         .header { display: flex; justify-content: space-between; align-items: center;
                   margin-bottom: 12px; }
         .header h2 { margin: 0; font-size: 18px; color: #333; }
+        /* 消息列表区：可滚动 */
         .msgs { flex: 1; background: #fff; border-radius: 8px; padding: 12px;
                 overflow-y: auto; border: 1px solid #eee; }
         .msg { margin-bottom: 10px; }
         .msg .meta { font-size: 12px; color: #888; }
         .msg .meta b { color: #1677ff; }
         .msg .content { font-size: 14px; color: #333; margin-top: 2px; word-break: break-all; }
+        /* 底部输入栏 */
         .inputbar { display: flex; margin-top: 12px; gap: 8px; }
         .inputbar input { flex: 1; padding: 10px; border: 1px solid #ccc; border-radius: 6px; }
         .inputbar button { padding: 10px 18px; background: #1677ff; color: #fff;
                            border: none; border-radius: 6px; cursor: pointer; }
+        /* 历史翻页区 */
         .history { margin-top: 12px; text-align: center; }
         .history button { padding: 6px 14px; background: #fff; border: 1px solid #1677ff;
                           color: #1677ff; border-radius: 6px; cursor: pointer; }
@@ -35,12 +49,14 @@
         .side li { padding: 4px 0; font-size: 13px; color: #555; }
         .logout { background: #ff4d4f; color: #fff; border: none; padding: 6px 12px;
                   border-radius: 6px; cursor: pointer; font-size: 13px; }
+        /* 右上角错误提示 toast（限流 / 发送失败时显示） */
         .toast { position: fixed; top: 16px; right: 16px; background: #fff1f0; color: #cf1322;
                  padding: 10px 16px; border-radius: 6px; border: 1px solid #ffa39e;
                  font-size: 13px; display: none; z-index: 999; }
     </style>
 </head>
 <body>
+    <!-- 降级横幅：mysql_ok=False 时显示，提示实时聊天不受影响但历史不可查（架构 5.4） -->
     {% if not mysql_ok %}
     <div class="banner" style="display:block;">
         ⚠ MySQL 暂不可用：实时聊天不受影响，但历史消息暂不可查、新消息可能延迟落库，恢复后将自动补写。
@@ -51,10 +67,12 @@
         <div class="main">
             <div class="header">
                 <h2>聊天室（你好，{{ nickname }}）</h2>
+                <!-- 退出登录表单：POST /logout，后端清会话+删 Cookie 后跳登录页 -->
                 <form method="post" action="{{ url_for('do_logout') }}" style="margin:0;">
                     <button class="logout" type="submit">退出登录</button>
                 </form>
             </div>
+            <!-- 消息列表：首屏由后端注入最近 20 条热消息（F3），后续由 JS 轮询刷新 -->
             <div class="msgs" id="msgs">
                 {% for m in messages %}
                 <div class="msg">
@@ -63,15 +81,18 @@
                 </div>
                 {% endfor %}
             </div>
+            <!-- 历史翻页按钮：向前翻更早的消息（F6，游标分页走 MySQL） -->
             <div class="history">
                 <button id="loadMore" onclick="loadHistory()">向前翻页（更早）</button>
                 <span class="end" id="endTip" style="display:none;">已是最早一页</span>
             </div>
+            <!-- 消息输入栏：maxlength=500 前端限制，后端 message_service 再校验 -->
             <div class="inputbar">
                 <input type="text" id="content" maxlength="500" placeholder="输入消息（≤500字），回车发送">
                 <button onclick="sendMsg()">发送</button>
             </div>
         </div>
+        <!-- 右侧在线用户列表：首屏由后端注入，后续由 JS 每 5 秒轮询刷新（F5） -->
         <div class="side">
             <h3>在线用户 <span class="count" id="onlineCount">{{ online|length }}</span></h3>
             <ul id="onlineList">
@@ -81,14 +102,15 @@
     </div>
 
 <script>
-    // 历史分页游标：当前已加载的最早一条消息 id
+    // 历史分页游标：记录当前已加载的最早一条消息 id，下次翻页用它做 before_id
     let earliestId = null;
     (function initEarliest(){
+        // 首屏只有热消息（无 data-id 属性），历史翻页从最新一页开始拉（before_id=null）
         const msgs = document.querySelectorAll('#msgs .msg');
-        // 首屏只有热消息（无 id），历史从最新一页开始拉
         earliestId = null;
     })();
 
+    // 显示右上角错误提示（限流 / 发送失败），2.5 秒后自动消失
     function showToast(text){
         const t = document.getElementById('toast');
         t.textContent = text; t.style.display = 'block';
@@ -96,6 +118,7 @@
     }
 
     function renderMsgs(list, prepend){
+        // 把消息列表渲染为 HTML；prepend=true 插入顶部（历史翻页），false 替换（热消息刷新）
         const box = document.getElementById('msgs');
         const html = list.map(m =>
             `<div class="msg"><div class="meta"><b>${m.nickname}</b> · ${m.created_at}</div>` +
@@ -107,22 +130,24 @@
         }
     }
 
-    // 轮询热消息：用最新热列表整体刷新（消息量小，简单可靠）
+    // 轮询热消息：每 3 秒拉取 /messages/hot，用最新列表整体刷新消息区（F3 实时刷新）
     async function refreshHot(){
         try {
             const r = await fetch('/messages/hot');
             const data = await r.json();
             if (data.ok) {
                 const box = document.getElementById('msgs');
-                // 保留历史区（首屏热消息前）不混入，这里简单整体替换热区
+                // 整体替换热区（消息量小，简单可靠；历史翻页加载的更早消息会被覆盖，
+                // 这是简化实现：热消息轮询只维护最近 20 条视图）
                 box.innerHTML = data.messages.map(m =>
                     `<div class="msg"><div class="meta"><b>${m.nickname}</b> · ${m.created_at}</div>` +
                     `<div class="content">${m.content}</div></div>`).join('');
-                box.scrollTop = box.scrollHeight;
+                box.scrollTop = box.scrollHeight; // 滚动到底部，显示最新消息
             }
-        } catch(e){}
+        } catch(e){} // 网络异常静默，避免打断用户
     }
 
+    // 轮询在线列表：每 5 秒拉取 /online，刷新右侧在线用户数与列表（F5）
     async function refreshOnline(){
         try {
             const r = await fetch('/online');
@@ -135,10 +160,11 @@
         } catch(e){}
     }
 
+    // 发送消息：POST /send，成功则清空输入框并立即刷新热消息；失败用 toast 提示（F4 限流）
     async function sendMsg(){
         const input = document.getElementById('content');
         const content = input.value.trim();
-        if (!content) return;
+        if (!content) return; // 空消息不发送
         try {
             const r = await fetch('/send', {
                 method: 'POST',
@@ -147,21 +173,23 @@
             });
             const data = await r.json();
             if (data.ok) {
-                input.value = '';
-                refreshHot();
+                input.value = '';       // 发送成功清空输入框
+                refreshHot();           // 立即刷新，让自己发的消息立刻显示
             } else {
-                showToast(data.error || '发送失败');
+                showToast(data.error || '发送失败'); // 限流等错误提示
             }
         } catch(e){ showToast('网络错误，发送失败'); }
     }
 
+    // 回车快捷发送
     document.getElementById('content').addEventListener('keydown', e => {
         if (e.key === 'Enter') sendMsg();
     });
 
-    // 向前翻页：取当前最早消息 id 作为游标
+    // 向前翻页：取当前最早消息的 data-id 作为游标 before_id，拉取更早一页（F6）
     async function loadHistory(){
         const box = document.getElementById('msgs');
+        // 优先用带 data-id 的消息（历史翻页加载的）作为游标
         const firstIdEl = box.querySelector('.msg[data-id]');
         // 若热消息无 data-id，首次翻页从最新历史页开始（before_id=null）
         const first = box.querySelector('.msg');
@@ -171,11 +199,14 @@
             const r = await fetch('/messages/history?before_id=' + (before==null?'':before));
             const data = await r.json();
             if (!data.ok) return;
+            // 把更早的消息插入顶部（保持时间顺序：早的在上）
             const html = data.messages.map(m =>
                 `<div class="msg" data-id="${m.id}"><div class="meta"><b>${m.nickname}</b> · ${m.created_at}</div>` +
                 `<div class="content">${m.content}</div></div>`).join('');
             box.insertAdjacentHTML('afterbegin', html);
+            // 更新游标为本页最早一条的 id（列表最后一个元素，因为倒序查出来最新在前）
             if (data.messages.length) earliestId = data.messages[data.messages.length-1].id;
+            // 没有更早一页了：隐藏翻页按钮，显示"已是最早"
             if (!data.has_earlier) {
                 document.getElementById('loadMore').style.display = 'none';
                 document.getElementById('endTip').style.display = 'inline';
@@ -183,10 +214,11 @@
         } catch(e){ showToast('历史消息加载失败（MySQL 可能不可用）'); }
     }
 
-    // 心跳保活 + 定时刷新
-    setInterval(()=> fetch('/heartbeat').catch(()=>{}), 30000);
-    setInterval(refreshHot, 3000);
-    setInterval(refreshOnline, 5000);
+    // 心跳保活 + 定时刷新（均通过 before_request 中间件校验登录态）
+    setInterval(()=> fetch('/heartbeat').catch(()=>{}), 30000); // 每 30 秒心跳，维持在线（F5）
+    setInterval(refreshHot, 3000);    // 每 3 秒刷新热消息（F3）
+    setInterval(refreshOnline, 5000); // 每 5 秒刷新在线列表（F5）
+    // 首屏加载后滚动到底部，显示最新消息
     const box = document.getElementById('msgs');
     box.scrollTop = box.scrollHeight;
 </script>

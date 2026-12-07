@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
-"""并发与性能测试脚本（N1 / N2 / N3）。
+"""
+并发与性能测试脚本（验收 N1 / N2 / N3 非功能需求）。
+
 用法（先启动 app：python src/app.py）：
     python src/concurrency_test.py                 # 跑全部 N1/N2/N3
     python src/concurrency_test.py --n1            # 只跑并发正确性
@@ -7,9 +9,12 @@
     python src/concurrency_test.py --n3            # 只跑落地时延
     python src/concurrency_test.py --base-url http://127.0.0.1:5000
 
-N1：10 线程 × 10 轮，并发登录同一昵称仅 1 次成功；同昵称重复发消息被限流。
-N2：发送接口 P95 ≤ 100ms，且累计 1000 条后不退化。
-N3：消息从发送到出现在 MySQL 不超过 3 秒。
+测试项：
+- N1：10 线程 × 10 轮，并发登录同一昵称仅 1 次成功（A2 原子占位）；同昵称重复发相同消息被限流（A2 SET NX EX）。
+- N2：发送接口 P95 ≤ 100ms，且累计 1000 条后不退化（热冷分层，发送只走 Redis 不查历史）。
+- N3：消息从发送到出现在 MySQL 不超过 3 秒（写后异步落库，1 秒归档周期）。
+
+说明：本脚本是测试工具，不受 A1 视图层约束限制，可直接用 pymysql 连 MySQL 做断言验证。
 """
 import argparse
 import os
@@ -20,11 +25,13 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import requests
 
+# 把当前目录加入 sys.path，便于 import 同目录的 config
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from config import Config  # noqa: E402
 
 # 可选：用 pymysql 直连 MySQL 做断言验证（测试脚本不受 A1 视图层约束限制）
+# 若环境未装 pymysql 则降级为不做 DB 断言，仅靠 HTTP 响应判定
 try:
     import pymysql
 except Exception:  # noqa: BLE001
@@ -32,6 +39,11 @@ except Exception:  # noqa: BLE001
 
 
 def _mysql_conn():
+    """建立一个 pymysql 直连（测试断言用）；连接失败返回 None。
+
+    复用 Config 中的 MySQL 配置，与应用层连接池独立，避免干扰线上连接池。
+    :return: pymysql 连接对象或 None
+    """
     if pymysql is None:
         return None
     try:
@@ -46,17 +58,21 @@ def _mysql_conn():
 
 
 def _login(base_url, nickname):
-    """登录并返回带 cookie 的 session；失败返回 None。"""
+    """登录并返回带 cookie 的 session；失败返回 None。
+
+    成功判定：POST /login 返回 302 且 Location 以 /chat 结尾（登录成功种 Cookie 后跳转）。
+    requests.Session 会自动携带 Set-Cookie 下发的令牌，后续请求保持登录态。
+    """
     s = requests.Session()
     try:
         r = s.post(f'{base_url}/login', data={'nickname': nickname},
-                   allow_redirects=False, timeout=5)
+                   allow_redirects=False, timeout=5)  # 不跟随重定向，自行判断 302
     except Exception as exc:  # noqa: BLE001
         print(f'  [login] 网络异常: {exc}')
         return None
     loc = r.headers.get('Location', '')
     if r.status_code == 302 and loc.endswith('/chat'):
-        return s
+        return s  # 登录成功，返回带 cookie 的 session
     return None
 
 
@@ -64,7 +80,10 @@ def _login(base_url, nickname):
 # N1：并发正确性
 # ------------------------------------------------------------------
 def _login_once(base_url, nickname):
-    """单次登录：返回 (是否成功, session)。成功判定为 302 跳转到 /chat。"""
+    """单次登录：返回 (是否成功, session)。成功判定为 302 跳转到 /chat。
+
+    供 ThreadPoolExecutor 并发调用，验证 SADD 原子占位在高并发下仅放行 1 个。
+    """
     s = requests.Session()
     try:
         r = s.post(f'{base_url}/login', data={'nickname': nickname},
@@ -76,6 +95,7 @@ def _login_once(base_url, nickname):
 
 
 def _logout(s, base_url):
+    """登出指定 session（释放在线席位，供下一轮测试复用）。"""
     try:
         s.post(f'{base_url}/logout', allow_redirects=False, timeout=5)
     except Exception:  # noqa: BLE001
@@ -83,6 +103,12 @@ def _logout(s, base_url):
 
 
 def test_n1(base_url):
+    """N1 并发正确性测试：原子占位 + 限流判定。
+
+    子项 1：10 轮，每轮 10 线程并发登录同一昵称，验证仅 1 次成功（A2 SADD 原子性）；
+            并断言 account 表每个测试昵称仅 1 行（A3 MySQL 唯一约束兜底）。
+    子项 2：10 轮，同昵称重复发相同内容，验证第二次必被拒并提示剩余秒数（A2 SET NX EX 限流）。
+    """
     print('\n===== N1 并发正确性（10 线程 × 10 轮）=====')
 
     # ---- 子项 1：10 轮，每轮 10 线程并发登录同一昵称，仅 1 次成功 ----
@@ -90,21 +116,23 @@ def test_n1(base_url):
     uniqueness_ok = True
     tested_nicknames = []
     for rd in range(rounds):
+        # 每轮用唯一昵称（带时间戳+轮次），避免跨轮干扰
         nickname = f'n1_concurrent_{int(time.time() * 1000)}_{rd}'
         tested_nicknames.append(nickname)
+        # 10 个线程并发登录同一昵称，模拟并发抢占
         with ThreadPoolExecutor(max_workers=10) as pool:
             futures = [pool.submit(_login_once, base_url, nickname) for _ in range(10)]
             results = [f.result() for f in as_completed(futures)]
-        succ = sum(1 for ok, _ in results if ok)
+        succ = sum(1 for ok, _ in results if ok)  # 统计成功次数
         sessions = [s for ok, s in results if ok and s]
         print(f'  第 {rd + 1}/{rounds} 轮 昵称[{nickname}]：成功 {succ}/10（期望 1）')
         if succ != 1:
-            uniqueness_ok = False
-        # 登出本轮成功会话，释放在线席位
+            uniqueness_ok = False  # 出现 !=1 即违反原子占位约束
+        # 登出本轮成功会话，释放在线席位（否则下一轮同昵称无法登录）
         for s in sessions:
             _logout(s, base_url)
 
-    # 账号表断言：每个测试昵称仅 1 行
+    # 账号表断言：每个测试昵称仅 1 行（验证 ON DUPLICATE KEY UPDATE 不产生重复行）
     db_ok = True
     conn = _mysql_conn()
     if conn:
@@ -130,11 +158,12 @@ def test_n1(base_url):
             print(f'  限流第 {rd + 1} 轮：登录失败，跳过')
             limit_ok = False
             continue
-        content = f'n1-repeat-{rd}-{int(time.time())}'
+        content = f'n1-repeat-{rd}-{int(time.time())}'  # 每轮内容唯一，避免跨轮限流干扰
+        # 连续发两次相同内容：第一次应成功，第二次应被限流拒绝并返回 remaining
         r1 = s.post(f'{base_url}/send', json={'content': content}, timeout=5).json()
         r2 = s.post(f'{base_url}/send', json={'content': content}, timeout=5).json()
         ok = (r1.get('ok') is True) and (r2.get('ok') is False) and isinstance(r2.get('remaining'), int)
-        if rd == 0:
+        if rd == 0:  # 只打印第 1 轮样例，避免日志过多
             print(f'  样例：第一次 ok={r1.get("ok")}；第二次 ok={r2.get("ok")} '
                   f'剩余={r2.get("remaining")}s（期望第二次被拒且提示秒数）')
         if not ok:
@@ -151,6 +180,10 @@ def test_n1(base_url):
 # N2：发送接口 P95
 # ------------------------------------------------------------------
 def _send_timed(s, base_url, content):
+    """发送一条消息并计时，返回 (耗时毫秒, 是否成功)。
+
+    用 time.perf_counter() 高精度计时（比 time.time() 更适合测短耗时）。
+    """
     t0 = time.perf_counter()
     try:
         r = s.post(f'{base_url}/send', json={'content': content}, timeout=5)
@@ -161,14 +194,26 @@ def _send_timed(s, base_url, content):
 
 
 def _p95(values):
+    """计算 P95 分位数（第 95 百分位）：95% 的请求耗时低于该值。
+
+    :param values: 耗时列表（毫秒）
+    :return: P95 值；空列表返回 0
+    """
     if not values:
         return 0
     s = sorted(values)
-    idx = max(0, int(len(s) * 0.95) - 1)
+    idx = max(0, int(len(s) * 0.95) - 1)  # 取第 95% 位置的索引
     return s[idx]
 
 
 def test_n2(base_url):
+    """N2 发送接口 P95 测试：≤100ms，且累计 1000 条后不退化。
+
+    分两阶段测 P95：
+    - 阶段 1：累计约 200 条时测 P95；
+    - 阶段 2：填充到累计约 1200 条后再测 P95，对比退化量。
+    判据：两阶段 P95 均 ≤ 100ms（发送只走 Redis，不应随历史量增长而退化）。
+    """
     print('\n===== N2 发送接口 P95（≤100ms，累计1000条不退化）=====')
     nickname = f'n2_latency_{int(time.time() * 1000)}'
     s = _login(base_url, nickname)
@@ -185,11 +230,11 @@ def test_n2(base_url):
     p95_1 = _p95(lat1)
     print(f'  阶段1（累计约 200 条）：P95={p95_1:.1f}ms  样本={len(lat1)}')
 
-    # 累计到 1000 条
+    # 累计到 1000 条：填充 800 条（不测耗时，仅制造历史量）
     for i in range(200, 1000):
         _send_timed(s, base_url, f'n2-msg-fill-{i}-{time.time()}')
 
-    # 第二阶段：再发 200 条，测 P95
+    # 第二阶段：再发 200 条，测 P95（验证不随历史量退化）
     lat2 = []
     for i in range(200):
         dt, ok = _send_timed(s, base_url, f'n2-msg-B-{i}-{time.time()}')
@@ -213,6 +258,12 @@ def test_n2(base_url):
 # N3：落地时延（发送 -> 出现在 MySQL）
 # ------------------------------------------------------------------
 def test_n3(base_url):
+    """N3 落地时延测试：消息从发送到出现在 MySQL 不超过 3 秒。
+
+    流程：登录 -> 发送消息拿到 idem_key -> 轮询 MySQL 查该 idem_key 是否已落库
+    -> 记录从发送到落库的耗时 -> 计算 P50/P95/max。
+    判据：P95 ≤ 3000ms（归档线程 1 秒周期，正常应在 1~2 秒内落地）。
+    """
     print('\n===== N3 落地时延（发送到出现在 MySQL ≤ 3s）=====')
     nickname = f'n3_land_{int(time.time() * 1000)}'
     s = _login(base_url, nickname)
@@ -225,28 +276,28 @@ def test_n3(base_url):
         return False
 
     delays = []
-    samples = 10
+    samples = 10  # 测 10 个样本
     for i in range(samples):
         content = f'n3-land-{i}-{time.time()}'
-        t0 = time.time()
+        t0 = time.time()  # 发送前打点
         r = s.post(f'{base_url}/send', json={'content': content}, timeout=5).json()
         if not r.get('ok'):
-            continue
-        idem = r.get('idem_key')
+            continue  # 发送失败（如限流）跳过该样本
+        idem = r.get('idem_key')  # 用幂等键精确匹配 MySQL 中的同一条消息
         landed = None
-        # 轮询 MySQL，最多等 5 秒
+        # 轮询 MySQL，最多等 5 秒（每 0.1 秒查一次，共 50 次）
         for _ in range(50):
             try:
                 with conn.cursor() as cur:
                     cur.execute("SELECT id FROM message WHERE idem_key=%s", (idem,))
                     if cur.fetchone():
-                        landed = time.time()
+                        landed = time.time()  # 已落库，记录落地时间
                         break
             except Exception:  # noqa: BLE001
                 pass
             time.sleep(0.1)
         if landed:
-            delays.append((landed - t0) * 1000)
+            delays.append((landed - t0) * 1000)  # 落地耗时（毫秒）
         else:
             print(f'  样本 {i}：5 秒内未落库（idem={idem}）')
     conn.close()
@@ -256,10 +307,10 @@ def test_n3(base_url):
         pass
 
     if delays:
-        p50 = statistics.median(delays)
-        p95 = _p95(delays)
+        p50 = statistics.median(delays)  # P50 中位数
+        p95 = _p95(delays)               # P95
         print(f'  落地时延 ms：样本={len(delays)}  P50={p50:.0f}  P95={p95:.0f}  max={max(delays):.0f}')
-        passed = p95 <= 3000
+        passed = p95 <= 3000  # N3 判据：P95 ≤ 3000ms
     else:
         passed = False
         print('  无成功落地样本')
@@ -268,12 +319,14 @@ def test_n3(base_url):
 
 
 def main():
+    """解析命令行参数，按需运行 N1/N2/N3，输出汇总结果。"""
     parser = argparse.ArgumentParser(description='聊天室并发与性能测试')
     parser.add_argument('--base-url', default='http://127.0.0.1:5000')
     parser.add_argument('--n1', action='store_true')
     parser.add_argument('--n2', action='store_true')
     parser.add_argument('--n3', action='store_true')
     args = parser.parse_args()
+    # 未指定任何单项时默认跑全部
     run_all = not (args.n1 or args.n2 or args.n3)
 
     results = {}
@@ -287,6 +340,7 @@ def main():
     print('\n===== 汇总 =====')
     for k, v in results.items():
         print(f'  {k}: {"PASS" if v else "FAIL"}')
+    # 全部通过返回 0，任一失败返回 1（便于 CI / 脚本判断）
     return 0 if all(results.values()) else 1
 
 
