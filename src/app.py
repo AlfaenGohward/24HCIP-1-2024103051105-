@@ -21,12 +21,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from flask import (Flask, g, jsonify, redirect, render_template, request,
                    url_for)
 
+from config import Config
 from services import auth_service, message_service, presence_service
 from services.auth_service import COOKIE_NAME
 
 app = Flask(__name__, template_folder='templates')  # 创建 Flask 应用实例；__name__ 让框架定位资源根，template_folder 指定模板查找目录为 src/templates
 # Flask session 签名密钥（本项目未用 session，主要供框架内部使用；取自 Config 统一配置源）
-app.config['SECRET_KEY'] = __import__('config').Config.SECRET_KEY
+app.config['SECRET_KEY'] = Config.SECRET_KEY
 
 # 需要登录才能访问的路由前缀 / 路径集合：未登录访问这些路由会被中间件拦截
 _AUTH_REQUIRED = {'/chat', '/send', '/messages/hot', '/messages/history',
@@ -120,7 +121,7 @@ def do_login():
     resp = redirect(url_for('chat'))
     # Cookie 只存令牌，不存昵称（昵称由服务端令牌映射裁决，防篡改）
     # HttpOnly：禁止 JS 读取，防 XSS 窃取令牌；samesite='Lax'：防 CSRF
-    resp.set_cookie(COOKIE_NAME, result['token'], max_age=__import__('config').Config.SESSION_TTL,
+    resp.set_cookie(COOKIE_NAME, result['token'], max_age=Config.SESSION_TTL,
                     httponly=True, samesite='Lax')
     return resp
 
