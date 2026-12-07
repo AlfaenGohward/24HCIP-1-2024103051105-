@@ -1,0 +1,54 @@
+# ===== Python 虚拟环境 =====
+venv/
+.venv/
+env/
+ENV/
+
+# ===== Python 字节码与缓存 =====
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# ===== 敏感配置（禁止提交真实口令）=====
+.env
+.env.local
+*.key
+*.pem
+
+# ===== 日志 =====
+*.log
+logs/
+
+# ===== Redis 持久化与导出数据 =====
+*.rdb
+*.aof
+dump.rdb
+appendonly.aof
+data/
+exports/
+*.sql.bak
+
+# ===== 运行时产物 =====
+*.pid
+*.seed
+*.pid.lock
+
+# ===== IDE / 编辑器 =====
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# ===== 构建产物 =====
+build/
+dist/
+*.egg-info/
+.eggs/

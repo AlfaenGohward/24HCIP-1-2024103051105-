@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>聊天室 · {{ nickname }}</title>
+    <style>
+        * { box-sizing: border-box; }
+        body { font-family: "Microsoft YaHei", sans-serif; margin: 0; background: #f0f2f5; }
+        .banner { background: #fff7e6; color: #d46b08; padding: 8px 16px; font-size: 13px;
+                  text-align: center; border-bottom: 1px solid #ffd591; display: none; }
+        .wrap { display: flex; height: calc(100vh - 0px); }
+        .main { flex: 1; display: flex; flex-direction: column; padding: 16px; }
+        .side { width: 240px; background: #fff; border-left: 1px solid #e8e8e8;
+                padding: 16px; overflow-y: auto; }
+        .header { display: flex; justify-content: space-between; align-items: center;
+                  margin-bottom: 12px; }
+        .header h2 { margin: 0; font-size: 18px; color: #333; }
+        .msgs { flex: 1; background: #fff; border-radius: 8px; padding: 12px;
+                overflow-y: auto; border: 1px solid #eee; }
+        .msg { margin-bottom: 10px; }
+        .msg .meta { font-size: 12px; color: #888; }
+        .msg .meta b { color: #1677ff; }
+        .msg .content { font-size: 14px; color: #333; margin-top: 2px; word-break: break-all; }
+        .inputbar { display: flex; margin-top: 12px; gap: 8px; }
+        .inputbar input { flex: 1; padding: 10px; border: 1px solid #ccc; border-radius: 6px; }
+        .inputbar button { padding: 10px 18px; background: #1677ff; color: #fff;
+                           border: none; border-radius: 6px; cursor: pointer; }
+        .history { margin-top: 12px; text-align: center; }
+        .history button { padding: 6px 14px; background: #fff; border: 1px solid #1677ff;
+                          color: #1677ff; border-radius: 6px; cursor: pointer; }
+        .history .end { color: #888; font-size: 13px; }
+        .side h3 { margin: 0 0 8px; font-size: 15px; color: #333; }
+        .side .count { color: #1677ff; font-weight: bold; }
+        .side ul { list-style: none; padding: 0; margin: 0; }
+        .side li { padding: 4px 0; font-size: 13px; color: #555; }
+        .logout { background: #ff4d4f; color: #fff; border: none; padding: 6px 12px;
+                  border-radius: 6px; cursor: pointer; font-size: 13px; }
+        .toast { position: fixed; top: 16px; right: 16px; background: #fff1f0; color: #cf1322;
+                 padding: 10px 16px; border-radius: 6px; border: 1px solid #ffa39e;
+                 font-size: 13px; display: none; z-index: 999; }
+    </style>
+</head>
+<body>
+    {% if not mysql_ok %}
+    <div class="banner" style="display:block;">
+        ⚠ MySQL 暂不可用：实时聊天不受影响，但历史消息暂不可查、新消息可能延迟落库，恢复后将自动补写。
+    </div>
+    {% endif %}
+    <div class="toast" id="toast"></div>
+    <div class="wrap">
+        <div class="main">
+            <div class="header">
+                <h2>聊天室（你好，{{ nickname }}）</h2>
+                <form method="post" action="{{ url_for('do_logout') }}" style="margin:0;">
+                    <button class="logout" type="submit">退出登录</button>
+                </form>
+            </div>
+            <div class="msgs" id="msgs">
+                {% for m in messages %}
+                <div class="msg">
+                    <div class="meta"><b>{{ m.nickname }}</b> · {{ m.created_at }}</div>
+                    <div class="content">{{ m.content }}</div>
+                </div>
+                {% endfor %}
+            </div>
+            <div class="history">
+                <button id="loadMore" onclick="loadHistory()">向前翻页（更早）</button>
+                <span class="end" id="endTip" style="display:none;">已是最早一页</span>
+            </div>
+            <div class="inputbar">
+                <input type="text" id="content" maxlength="500" placeholder="输入消息（≤500字），回车发送">
+                <button onclick="sendMsg()">发送</button>
+            </div>
+        </div>
+        <div class="side">
+            <h3>在线用户 <span class="count" id="onlineCount">{{ online|length }}</span></h3>
+            <ul id="onlineList">
+                {% for n in online %}<li>{{ n }}</li>{% endfor %}
+            </ul>
+        </div>
+    </div>
+
+<script>
+    // 历史分页游标：当前已加载的最早一条消息 id
+    let earliestId = null;
+    (function initEarliest(){
+        const msgs = document.querySelectorAll('#msgs .msg');
+        // 首屏只有热消息（无 id），历史从最新一页开始拉
+        earliestId = null;
+    })();
+
+    function showToast(text){
+        const t = document.getElementById('toast');
+        t.textContent = text; t.style.display = 'block';
+        setTimeout(()=> t.style.display='none', 2500);
+    }
+
+    function renderMsgs(list, prepend){
+        const box = document.getElementById('msgs');
+        const html = list.map(m =>
+            `<div class="msg"><div class="meta"><b>${m.nickname}</b> · ${m.created_at}</div>` +
+            `<div class="content">${m.content}</div></div>`).join('');
+        if (prepend) {
+            box.insertAdjacentHTML('afterbegin', html);
+        } else {
+            box.innerHTML = html + box.innerHTML; // 新消息在下方追加
+        }
+    }
+
+    // 轮询热消息：用最新热列表整体刷新（消息量小，简单可靠）
+    async function refreshHot(){
+        try {
+            const r = await fetch('/messages/hot');
+            const data = await r.json();
+            if (data.ok) {
+                const box = document.getElementById('msgs');
+                // 保留历史区（首屏热消息前）不混入，这里简单整体替换热区
+                box.innerHTML = data.messages.map(m =>
+                    `<div class="msg"><div class="meta"><b>${m.nickname}</b> · ${m.created_at}</div>` +
+                    `<div class="content">${m.content}</div></div>`).join('');
+                box.scrollTop = box.scrollHeight;
+            }
+        } catch(e){}
+    }
+
+    async function refreshOnline(){
+        try {
+            const r = await fetch('/online');
+            const data = await r.json();
+            if (data.ok) {
+                document.getElementById('onlineCount').textContent = data.count;
+                document.getElementById('onlineList').innerHTML =
+                    data.online.map(n => `<li>${n}</li>`).join('');
+            }
+        } catch(e){}
+    }
+
+    async function sendMsg(){
+        const input = document.getElementById('content');
+        const content = input.value.trim();
+        if (!content) return;
+        try {
+            const r = await fetch('/send', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({content: content})
+            });
+            const data = await r.json();
+            if (data.ok) {
+                input.value = '';
+                refreshHot();
+            } else {
+                showToast(data.error || '发送失败');
+            }
+        } catch(e){ showToast('网络错误，发送失败'); }
+    }
+
+    document.getElementById('content').addEventListener('keydown', e => {
+        if (e.key === 'Enter') sendMsg();
+    });
+
+    // 向前翻页：取当前最早消息 id 作为游标
+    async function loadHistory(){
+        const box = document.getElementById('msgs');
+        const firstIdEl = box.querySelector('.msg[data-id]');
+        // 若热消息无 data-id，首次翻页从最新历史页开始（before_id=null）
+        const first = box.querySelector('.msg');
+        let before = earliestId;
+        if (first && first.dataset && first.dataset.id) before = parseInt(first.dataset.id);
+        try {
+            const r = await fetch('/messages/history?before_id=' + (before==null?'':before));
+            const data = await r.json();
+            if (!data.ok) return;
+            const html = data.messages.map(m =>
+                `<div class="msg" data-id="${m.id}"><div class="meta"><b>${m.nickname}</b> · ${m.created_at}</div>` +
+                `<div class="content">${m.content}</div></div>`).join('');
+            box.insertAdjacentHTML('afterbegin', html);
+            if (data.messages.length) earliestId = data.messages[data.messages.length-1].id;
+            if (!data.has_earlier) {
+                document.getElementById('loadMore').style.display = 'none';
+                document.getElementById('endTip').style.display = 'inline';
+            }
+        } catch(e){ showToast('历史消息加载失败（MySQL 可能不可用）'); }
+    }
+
+    // 心跳保活 + 定时刷新
+    setInterval(()=> fetch('/heartbeat').catch(()=>{}), 30000);
+    setInterval(refreshHot, 3000);
+    setInterval(refreshOnline, 5000);
+    const box = document.getElementById('msgs');
+    box.scrollTop = box.scrollHeight;
+</script>
+</body>
+</html>
