@@ -89,6 +89,10 @@ class _MySQLPool:
         except queue.Empty:
             pass  # 池空（无空闲连接可复用）：不返回，继续走下方"新建连接"分支
         except Exception:  # noqa: BLE001 —— 池中连接已失效（ping 失败），丢弃后新建
+            try:
+                conn.close()  # 关闭失效连接，避免句柄泄漏
+            except Exception:  # noqa: BLE001 —— 关闭失败忽略，不影响后续新建连接
+                pass
             with self._created_lock:
                 self._created -= 1  # 失效连接不再使用，退还它占用的连接名额，允许后续新建连接补位
 
