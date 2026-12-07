@@ -98,13 +98,13 @@ def reconcile(r, nicknames, rows):
 
     # 2) 热窗口幂等键对账：Redis 热窗口 vs MySQL 最近 200 条
     hot_items = r.lrange(Config.KEY_MSG_HOT, 0, -1)  # 取热窗口全部消息（最新在左）
-    redis_keys = set()  # 收集 Redis 热窗口中的幂等键
+    redis_keys = set()  # 收集 Redis 热窗口中每条消息的 idem_key，转为集合便于与 MySQL 做对称差集对账
     for it in hot_items:
         try:
             redis_keys.add(json.loads(it)['idem_key'])
         except Exception:  # noqa: BLE001 —— 解析失败的项不计入对账
             pass
-    mysql_keys = {row['idem_key'] for row in rows}  # MySQL 最近 200 条的幂等键集合
+    mysql_keys = {row['idem_key'] for row in rows}  # MySQL 最近 200 条消息的 idem_key 集合（对账基准，来自权威数据源）
     msg_diff = redis_keys.symmetric_difference(mysql_keys)  # 对称差：任一方多出都算异常
 
     hot_len = r.llen(Config.KEY_MSG_HOT)  # 热窗口实际长度

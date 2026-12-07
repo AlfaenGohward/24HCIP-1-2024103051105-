@@ -39,12 +39,12 @@ def login(nickname, source_ip):
         - 成功：{'ok': True, 'token': <令牌>, 'degraded': <bool MySQL 是否降级>}
         - 失败：{'ok': False, 'error': <错误信息>}
     """
-    nickname = (nickname or '').strip()
+    nickname = (nickname or '').strip()  # 兜底 None 并去除首尾空白；空串由下方长度校验拦截
     # F1：昵称长度校验，1~32 位字符
     if not nickname or len(nickname) > 32:
         return {'ok': False, 'error': '昵称需为 1~32 位字符'}
 
-    r = get_redis()
+    r = get_redis()  # 取 Redis 客户端；后续 SADD 占位与 MULTI 事务均走此连接
 
     # 1. 原子占位在线席位：SADD 返回 1=新加入成功，0=已存在（昵称已在线）
     #    A2 约束：判断+写入合一，禁止先 SISMEMBER 再 SADD（否则并发下会重复占位）
@@ -57,11 +57,11 @@ def login(nickname, source_ip):
     try:
         # 2. MULTI 事务：签发令牌 + 占位昵称集合 + 记录活跃时间，三者原子提交
         #    若其中任意一步失败，整个事务不生效，由 except 分支回滚在线席位
-        now = int(time.time())
+        now = int(time.time())  # 当前秒级时间戳，写入 active 哈希记录登录时刻
         pipe = r.pipeline(transaction=True)
-        pipe.set(Config.token_key(token), nickname, ex=Config.SESSION_TTL)  # 令牌 30 分钟过期
+        pipe.set(Config.token_key(token), nickname, ex=Config.SESSION_TTL)  # 签发会话令牌 chat:token:<token>，value=昵称，EX=SESSION_TTL（F2：30 分钟无操作过期）
         pipe.sadd(Config.KEY_NICK_OCCUPIED, nickname)  # 记录已占用昵称（供重建时对账）
-        pipe.hset(Config.KEY_ACTIVE, nickname, now)     # 记录最近活跃时间戳
+        pipe.hset(Config.KEY_ACTIVE, nickname, now)     # 写入 chat:active 记录登录活跃时刻，供心跳续期与超时清理判定离线（F5）
         pipe.execute()
     except Exception as exc:  # noqa: BLE001 —— Redis 故障时回滚已占的席位，避免死占位
         r.srem(Config.KEY_ONLINE, nickname)
@@ -93,7 +93,7 @@ def verify(token):
         return None
     r = get_redis()
     key = Config.token_key(token)
-    nickname = r.get(key)  # 取令牌对应的昵称
+    nickname = r.get(key)  # 读取令牌映射的昵称；key 不存在或已过期返回 None，视为未登录
     if not nickname:
         return None  # 令牌不存在或已过期
     # 滑动续期：刷新过期时间为 SESSION_TTL（从现在起再算 30 分钟）
@@ -110,7 +110,7 @@ def logout(token, nickname, source_ip):
     """
     r = get_redis()
     if token:
-        r.delete(Config.token_key(token))  # 删除会话令牌，使其立即失效
+        r.delete(Config.token_key(token))  # 删除会话令牌 key 使其立即失效；后续 verify 取不到昵称即判定未登录，需重新登录
     # 清理在线集合与活跃时间映射（MULTI 原子，幂等）
     presence_service.logout(nickname)
     # 写登出审计（内部已吞掉 MySQL 异常，失败不影响主流程）

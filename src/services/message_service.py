@@ -31,10 +31,10 @@ def _fmt_dt(value):
     :return: 格式化后的时间字符串，None 返回空串
     """
     if value is None:
-        return ''  # 空值返回空串
+        return ''  # 空值兜底：created_at 为 None（如回填字段缺失）时返回空串，避免前端显示 "None"
     if hasattr(value, 'strftime'):
-        return value.strftime('%Y-%m-%d %H:%M:%S')  # datetime 对象统一格式化
-    return str(value)  # 已是字符串则原样返回
+        return value.strftime('%Y-%m-%d %H:%M:%S')  # pymysql 查回的是 datetime 对象，统一格式化为 "YYYY-MM-DD HH:MM:SS" 字符串以便 JSON 序列化
+    return str(value)  # 其余类型（已是字符串等）统一转 str，保证函数输出类型恒为 str
 
 
 def send(nickname, content):
@@ -52,7 +52,7 @@ def send(nickname, content):
         - 成功：{'ok': True, 'idem_key': <幂等键>}
         - 失败：{'ok': False, 'error': <信息>, 'remaining': <限流剩余秒数，可选>}
     """
-    content = (content or '').strip()
+    content = (content or '').strip()  # 兜底 None 并去除首尾空白；空内容由下方判空拦截
     if not content:
         return {'ok': False, 'error': '消息不能为空'}
     if len(content) > 500:  # F4：单条消息不超过 500 字
@@ -62,7 +62,7 @@ def send(nickname, content):
     # 对消息内容做 md5，作为限流 key 的一部分：相同内容才会触发限流，不同内容不受影响
     content_hash = hashlib.md5(content.encode('utf-8')).hexdigest()
     limit_key = Config.limit_key(nickname, content_hash)
-    now_ms = int(time.time() * 1000)  # 毫秒时间戳，限流标记的值
+    now_ms = int(time.time() * 1000)  # 毫秒级时间戳：作为限流 key 的值记录首次发送时刻，同时参与生成 idem_key 保证全局唯一
 
     # 单原子命令：SET NX EX —— 不存在才设置，同时带过期时间
     # A2 约束：判断（是否已存在）+ 写入 + 过期 一步完成，禁止先 EXISTS 再 SET
@@ -99,9 +99,9 @@ def send(nickname, content):
     #   -> RPUSH 入待归档队列（归档线程消费落库）
     # 三者在同一事务内，保证热窗口与归档队列状态一致
     pipe = r.pipeline(transaction=True)
-    pipe.lpush(Config.KEY_MSG_HOT, payload)
+    pipe.lpush(Config.KEY_MSG_HOT, payload)  # 热窗口队首入队，最新消息落在左端 index 0
     pipe.ltrim(Config.KEY_MSG_HOT, 0, Config.HOT_WINDOW_SIZE - 1)  # F7：窗口不超过 200 条
-    pipe.rpush(Config.KEY_MSG_PENDING, payload)
+    pipe.rpush(Config.KEY_MSG_PENDING, payload)  # 入待归档队列 chat:msg:pending，归档线程消费后异步落 MySQL
     pipe.execute()
     return {'ok': True, 'idem_key': idem_key}
 

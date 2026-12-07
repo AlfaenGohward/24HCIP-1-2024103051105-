@@ -35,7 +35,7 @@ class _MySQLPool:
     单例通过双重检查锁（double-checked locking）保证多线程下只初始化一次。
     """
 
-    _instance = None            # 单例实例引用
+    _instance = None            # 单例实例引用：首次实例化前为 None，创建后缓存唯一实例，避免重复建池
     _singleton_lock = threading.Lock()  # 单例创建锁
 
     def __new__(cls):
@@ -87,10 +87,10 @@ class _MySQLPool:
             conn.ping(reconnect=True)  # 健康检查：连接若已断开则自动重连，避免拿到死连接
             return conn
         except queue.Empty:
-            pass  # 池空，继续走新建逻辑
+            pass  # 池空（无空闲连接可复用）：不返回，继续走下方"新建连接"分支
         except Exception:  # noqa: BLE001 —— 池中连接已失效（ping 失败），丢弃后新建
             with self._created_lock:
-                self._created -= 1  # 失效连接占的名额让出来
+                self._created -= 1  # 失效连接不再使用，退还它占用的连接名额，允许后续新建连接补位
 
         # 2) 池空或连接失效：未达上限则新建
         with self._created_lock:
@@ -99,7 +99,7 @@ class _MySQLPool:
                 try:
                     return self._create_conn()
                 except Exception:
-                    self._created -= 1  # 新建失败，回退计数
+                    self._created -= 1  # 新建连接失败：回退之前自增的计数，保持 _created 与实际存活连接数一致
                     raise
 
         # 3) 已达上限：阻塞等待其他线程归还连接
@@ -120,7 +120,7 @@ class _MySQLPool:
                 pass
             with self._created_lock:
                 if self._created > 0:
-                    self._created -= 1  # 关闭后计数减一
+                    self._created -= 1  # 连接已关闭销毁：同步减少已创建计数，维持计数与真实连接数一致
 
 
 @contextmanager
@@ -140,14 +140,14 @@ def get_cursor(commit=False):
     :param commit: 是否在正常结束时提交事务（写操作传 True，读操作传 False）
     :yield: pymysql DictCursor 游标
     """
-    pool = _MySQLPool()      # 取单例连接池
-    conn = pool.get_conn()   # 获取连接（可能抛 MySQLUnavailable）
+    pool = _MySQLPool()      # 获取连接池单例（首次调用触发池初始化，后续复用同一实例）
+    conn = pool.get_conn()   # 从池中取一条连接；连接全部失效且新建失败时会抛 MySQLUnavailable
     cur = None
     try:
         cur = conn.cursor()
         yield cur  # 把游标交给 with 块内的业务代码
         if commit:
-            conn.commit()  # 正常结束：提交事务
+            conn.commit()  # with 块未抛异常：提交事务，把本次写操作持久化到 MySQL
     except Exception:
         # 发生异常：回滚事务，保证数据一致性
         try:

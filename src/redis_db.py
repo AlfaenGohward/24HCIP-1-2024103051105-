@@ -47,6 +47,6 @@ def check_redis():
     :return: True 表示 Redis 可用；False 表示不可用（捕获所有异常，不向上抛）
     """
     try:
-        return get_redis().ping()  # PING 命令，成功返回 True
+        return get_redis().ping()  # 发 PING 命令探测连通性；Redis 正常响应则返回 True
     except Exception:  # noqa: BLE001 —— 任何异常都视为不可用，返回 False 触发降级
         return False

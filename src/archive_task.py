@@ -137,9 +137,10 @@ def stop_archiver():
 
 
 if __name__ == '__main__':
-    # 手动运行：前台执行一次归档并打印结果，便于调试 / 对账
-    sys_path = __import__('os').path.dirname(__import__('os').path.abspath(__file__))  # 取本文件所在目录
-    import sys
-    sys.path.insert(0, sys_path)  # 加入模块搜索路径，使直接运行脚本时能 import 同目录模块
+    # 手动运行入口：前台执行一次归档并打印写入条数，便于人工调试 / 核对归档是否正常
+    # 直接 `python archive_task.py` 运行时，cwd 可能不是 src，故需手动把本文件目录加入 sys.path
+    sys_path = __import__('os').path.dirname(__import__('os').path.abspath(__file__))  # 取本脚本所在绝对目录（即 src/）
+    import sys  # 本模块顶部未 import sys，此处按需导入，用于调整模块搜索路径
+    sys.path.insert(0, sys_path)  # 把 src/ 插入 sys.path 首位，使直接运行脚本能正确 import config / services 等同目录模块
     n = archive_once()
     print(f'[archive] 本轮写入 MySQL {n} 条')

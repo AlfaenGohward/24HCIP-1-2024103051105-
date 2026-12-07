@@ -34,7 +34,7 @@ def upsert_account(nickname):
         "ON DUPLICATE KEY UPDATE last_login_at = CURRENT_TIMESTAMP, status = 1"
     )
     with get_cursor(commit=True) as cur:
-        cur.execute(sql, (nickname,))
+        cur.execute(sql, (nickname,))  # 执行 upsert：uk_nickname 冲突时刷新登录时间不新增行（A3：MySQL 唯一约束裁决昵称唯一性）
 
 
 # ------------------------------------------------------------------
@@ -51,7 +51,7 @@ def write_audit(nickname, action, source_ip):
     sql = "INSERT INTO audit_log (nickname, action, source_ip) VALUES (%s, %s, %s)"
     try:
         with get_cursor(commit=True) as cur:
-            cur.execute(sql, (nickname, action, source_ip))
+            cur.execute(sql, (nickname, action, source_ip))  # 写入审计流水；失败由下方 except 捕获返回 False，不影响登录主流程（审计可丢）
     except MySQLUnavailable:
         # MySQL 不可用：审计可丢，主流程降级放行
         return False
@@ -89,8 +89,8 @@ def archive_messages(rows):
         for r in rows
     ]
     with get_cursor(commit=True) as cur:
-        cur.executemany(sql, params)  # 批量执行，提升归档吞吐
-        return cur.rowcount  # 实际插入行数（被 IGNORE 跳过的不计入）
+        cur.executemany(sql, params)  # 批量执行归档插入，减少往返次数提升吞吐；INSERT IGNORE 自动跳过重复 idem_key
+        return cur.rowcount  # 实际新增行数；被 IGNORE 跳过的重复行不计入，用于统计本轮归档写入量
 
 
 # ------------------------------------------------------------------
@@ -164,7 +164,7 @@ def get_all_nicknames():
     """
     with get_cursor() as cur:
         cur.execute("SELECT nickname FROM account")
-        return [r['nickname'] for r in cur.fetchall()]
+        return [r['nickname'] for r in cur.fetchall()]  # 取账号表全部昵称，供 restore_script 重建 chat:nick:occupied 集合
 
 
 def count_messages():
@@ -175,7 +175,7 @@ def count_messages():
     """
     with get_cursor() as cur:
         cur.execute("SELECT COUNT(*) AS c FROM message")
-        return cur.fetchone()['c']
+        return cur.fetchone()['c']  # 返回 message 表总行数，用于 MySQL 探活与对账基准
 
 
 def get_idem_keys(limit=10000):
@@ -186,4 +186,4 @@ def get_idem_keys(limit=10000):
     """
     with get_cursor() as cur:
         cur.execute("SELECT idem_key FROM message ORDER BY id DESC LIMIT %s", (limit,))
-        return {r['idem_key'] for r in cur.fetchall()}
+        return {r['idem_key'] for r in cur.fetchall()}  # 取最近 limit 条的幂等键集合，与 Redis 热窗口做对称差集对账（N4 差异=0）

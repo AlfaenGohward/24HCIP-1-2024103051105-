@@ -42,10 +42,10 @@ def _bool(key, default=False):
     :param default: 变量未设置时的默认值
     :return: 布尔值
     """
-    val = os.getenv(key)  # 读取原始字符串值
+    val = os.getenv(key)  # 读取环境变量原始字符串（不预先套默认值），None 表示该变量未设置
     if val is None:
-        return default  # 未设置则返回默认值
-    return val.strip().lower() in ('1', 'true', 'yes', 'on')  # 匹配真值集合，其余视为 False
+        return default  # 变量未设置：返回调用方指定默认值，避免把"未配置"误判为 False 造成语义混淆
+    return val.strip().lower() in ('1', 'true', 'yes', 'on')  # 匹配真值集合返回 True，其余任意写法一律视为 False
 
 
 class Config:

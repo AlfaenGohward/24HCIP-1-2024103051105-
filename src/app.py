@@ -24,7 +24,7 @@ from flask import (Flask, g, jsonify, redirect, render_template, request,
 from services import auth_service, message_service, presence_service
 from services.auth_service import COOKIE_NAME
 
-app = Flask(__name__, template_folder='templates')  # 创建 Flask 应用实例，指定模板目录为 src/templates
+app = Flask(__name__, template_folder='templates')  # 创建 Flask 应用实例；__name__ 让框架定位资源根，template_folder 指定模板查找目录为 src/templates
 # Flask session 签名密钥（本项目未用 session，主要供框架内部使用；取自 Config 统一配置源）
 app.config['SECRET_KEY'] = __import__('config').Config.SECRET_KEY
 
@@ -69,7 +69,7 @@ def _auth_middleware():
     g 是 Flask 的请求上下文对象，生命周期仅限本次请求，用于在中间件与路由间传递昵称。
     """
     g.nickname = None  # 先置空，未登录时路由可据此判断
-    token = request.cookies.get(COOKIE_NAME)  # 从请求 Cookie 取会话令牌
+    token = request.cookies.get(COOKIE_NAME)  # 从本次请求 Cookie 中读取会话令牌 chat_token；未携带则为 None，视为未登录
     nickname = auth_service.verify(token) if token else None  # verify 内部做滑动续期
     if nickname:
         g.nickname = nickname  # 令牌有效：把昵称挂到请求上下文，供路由使用
@@ -112,7 +112,7 @@ def do_login():
     流程：取表单昵称 -> 调 auth_service.login（原子占位+签发令牌+落库）
     -> 成功则种 Cookie 跳聊天室；失败则带错误信息跳回登录页。
     """
-    nickname = request.form.get('nickname', '')  # 取表单提交的昵称，缺失兜底为空串
+    nickname = request.form.get('nickname', '')  # 从登录表单取 nickname 字段；缺失时用空串兜底，交由 service 层做 1~32 位长度校验
     result = auth_service.login(nickname, _current_ip())  # 原子占位+签发令牌+账号落库（MySQL 失败则降级）
     if not result['ok']:
         # 登录失败（昵称超长 / 已在线 / Redis 故障）：带错误信息回登录页
@@ -144,8 +144,8 @@ def chat():
 def do_logout():
     """登出：清理服务端会话（令牌+在线状态+审计）+ 删除客户端 Cookie，跳登录页。"""
     auth_service.logout(request.cookies.get(COOKIE_NAME), g.nickname, _current_ip())  # 清服务端令牌+在线状态+写审计
-    resp = redirect(url_for('login'))  # 构造跳转登录页的响应对象
-    resp.delete_cookie(COOKIE_NAME)  # 清除客户端令牌 Cookie
+    resp = redirect(url_for('login'))  # 构造 302 跳转到登录页的响应对象，登出后回到登录入口
+    resp.delete_cookie(COOKIE_NAME)  # 在响应头下发过期 Cookie 指令，清除浏览器端会话令牌使其立即失效，防止令牌被复用
     return resp
 
 
@@ -170,7 +170,7 @@ def api_history():
 def api_online():
     """GET /online：轮询在线用户列表（前端每 5 秒拉取，F5）。"""
     online = presence_service.get_online()  # 取在线昵称列表（已排序，保证显示顺序稳定）
-    return jsonify({'ok': True, 'online': online, 'count': len(online)})  # 返回列表与在线人数
+    return jsonify({'ok': True, 'online': online, 'count': len(online)})  # 返回排序后的在线昵称列表与在线总人数，供前端右侧侧栏渲染
 
 
 @app.route('/heartbeat')

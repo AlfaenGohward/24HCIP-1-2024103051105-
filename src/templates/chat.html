@@ -12,7 +12,7 @@
     <meta charset="UTF-8">
     <title>聊天室 · {{ nickname }}</title>
     <style>
-        /* 全局盒模型 */
+        /* 全局盒模型：统一 border-box，使 padding/border 计入元素设定宽高，避免撑破布局 */
         * { box-sizing: border-box; }
         body { font-family: "Microsoft YaHei", sans-serif; margin: 0; background: #f0f2f5; }
         /* 降级横幅：MySQL 不可用时由后端控制 display:block 显示 */
@@ -113,8 +113,8 @@
     // 显示右上角错误提示（限流 / 发送失败），2.5 秒后自动消失
     function showToast(text){
         const t = document.getElementById('toast');
-        t.textContent = text; t.style.display = 'block';
-        setTimeout(()=> t.style.display='none', 2500);
+        t.textContent = text; t.style.display = 'block';  // 设置提示文案并显示 toast 元素
+        setTimeout(()=> t.style.display='none', 2500);  // 2.5 秒后自动隐藏，避免常驻遮挡聊天区
     }
 
     function renderMsgs(list, prepend){
@@ -126,7 +126,7 @@
         if (prepend) {
             box.insertAdjacentHTML('afterbegin', html);
         } else {
-            box.innerHTML = html + box.innerHTML; // 新消息在下方追加
+            box.innerHTML = html + box.innerHTML; // 非翻页模式：把新一批消息拼到现有内容前方，使较新消息显示在列表上部
         }
     }
 
@@ -164,7 +164,7 @@
     async function sendMsg(){
         const input = document.getElementById('content');
         const content = input.value.trim();
-        if (!content) return; // 空消息不发送
+        if (!content) return; // 空内容直接返回不发请求；空消息拦截前后端双重校验（后端 message_service 也判空）
         try {
             const r = await fetch('/send', {
                 method: 'POST',
@@ -173,10 +173,10 @@
             });
             const data = await r.json();
             if (data.ok) {
-                input.value = '';       // 发送成功清空输入框
-                refreshHot();           // 立即刷新，让自己发的消息立刻显示
+                input.value = '';       // 发送成功后清空输入框，便于用户继续输入下一条
+                refreshHot();           // 立即拉取热消息刷新，让自己刚发的消息立刻显示在列表中
             } else {
-                showToast(data.error || '发送失败'); // 限流等错误提示
+                showToast(data.error || '发送失败'); // 失败（如 F4 限流：120s 内重复内容）展示后端返回的错误与剩余秒数
             }
         } catch(e){ showToast('网络错误，发送失败'); }
     }

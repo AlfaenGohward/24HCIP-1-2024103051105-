@@ -32,10 +32,10 @@ def heartbeat(nickname):
     :param nickname: 在线昵称
     """
     r = get_redis()
-    now = int(time.time())
+    now = int(time.time())  # 当前秒级时间戳，写入 active 哈希作为最近活跃时刻
     pipe = r.pipeline(transaction=True)
-    pipe.sadd(Config.KEY_ONLINE, nickname)  # 加入在线集合（幂等）
-    pipe.hset(Config.KEY_ACTIVE, nickname, now)  # 更新最近活跃时间戳
+    pipe.sadd(Config.KEY_ONLINE, nickname)  # 加入在线集合 chat:online；SADD 幂等，重复心跳无副作用（A2 原子）
+    pipe.hset(Config.KEY_ACTIVE, nickname, now)  # 刷新 chat:active 中该昵称的最近活跃时间，供超时清理判定离线（F5）
     pipe.execute()
 
 
@@ -47,7 +47,7 @@ def touch(nickname):
 
     :param nickname: 当前请求的昵称
     """
-    get_redis().hset(Config.KEY_ACTIVE, nickname, int(time.time()))
+    get_redis().hset(Config.KEY_ACTIVE, nickname, int(time.time()))  # 仅刷新活跃时间不触碰在线集合；每次已认证请求调用，避免正常操作被超时清理误判离线（F5）
 
 
 def get_online():
@@ -55,7 +55,7 @@ def get_online():
 
     :return: 排序后的昵称字符串列表
     """
-    members = get_redis().smembers(Config.KEY_ONLINE)  # Set 无序，取出后排序
+    members = get_redis().smembers(Config.KEY_ONLINE)  # 取出在线集合全部成员；Redis Set 取出无序，故下方 sorted 保证前端展示顺序稳定
     return sorted(members)
 
 
